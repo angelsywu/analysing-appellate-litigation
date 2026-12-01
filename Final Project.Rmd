@@ -1,0 +1,413 @@
+---
+title: "S&P 500 Companies and Appellate Litigation"
+author: "Wu Si Yu 3035863920"
+date: "2026-11-15"
+output:
+  html_document:
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(DBI)
+library(RPostgres)
+library(tidyverse)
+library(dbplyr)
+library(dplyr)
+library(ggplot2)
+library(lubridate)
+library(stargazer)
+library(knitr)
+```
+
+```{r, include=FALSE}
+wrds<-dbConnect(
+  Postgres(),
+  host= 'wrds-pgdata.wharton.upenn.edu',
+  port= 9737,
+  sslmode= 'require',
+  dbname= 'wrds',
+  user= 'u3586392',
+  password= 'BR.XyJ4xq2ZsFvQ'
+)
+```
+
+## Introduction
+
+The primary purpose of this study is to examine whether there is any statistical correlation between appellate litigation and stock returns of S&P 500 companies.
+
+The second section introduces the two data sources used in this study. The third section provides an overview of appellate court cases to which S&P 500 companies are parties to proceedings. Appeals brought by S&P 500 companies and appeals brought against S&P 500 companies are distinguished to understand whether there is any difference between the type of cases in which S&P 500 companies tend to wish to appeal and those in which other parties tend to bring against them. As will be shown below, there is such a difference.
+
+The fourth section addresses the central question of whether stock returns of S&P 500 companies are correlated with the outcome of appeals brought by S&P 500 companies and appeals brought against S&P 500 companies respectively. This is done by examining the cumulative returns in the 6-month period after a judgment is handed down by the court, and running a regression analysis against the outcome of the appeal. As will be shown below, there is no statistically significant relationship between them in either case.
+
+Last but not least, the fifth and sixth sections compare the reversal rates and average duration of litigation across different circuit courts. This may help inform companies of where they may or may not want to sue or be sued in the course of their decision-making.
+
+## 2. Sources of Data
+
+Two sources of data are used in this paper.
+
+## 2.1. CRSP Data
+
+First, data on S&P 500 companies made available by the Center for Research in Security Prices (CRSP) is used. This includes the basic information and monthly stock prices of S&P 500 companies.
+
+```{r}
+msp500<-wrds%>%
+  tbl(in_schema('crsp','msp500list'))
+  
+msf<-wrds%>%
+  tbl(in_schema('crsp','msf'))%>%
+  filter(year(date) >= 1970)
+  
+sp500<-msp500%>%
+  inner_join(msf %>% select(date, permno, permco, prc, shrout),
+             by = 'permno')%>%
+  filter(date >= start, date <= ending)%>%
+  arrange(date)%>%
+  collect
+
+sp500
+```
+
+```{r}
+msenames<-wrds%>%
+  tbl(in_schema('crsp','msenames'))%>%
+  select(
+    comnam,
+    ncusip,
+    namedt,
+    nameendt,
+    permno,
+    shrcd,
+    exchcd,
+    hsiccd,
+    ticker
+    )%>%
+  collect
+
+msenames
+```
+
+The monthly stock returns of S&P 500 companies are computed using the monthly stock price data from CRSP for later use.
+
+```{r, warning=FALSE}
+returns<-sp500%>%
+  mutate(year = year(date), month = month(date))%>%
+  arrange(permno, year, month)%>%
+  group_by(permno)%>%
+  mutate(ret = (prc - lag(prc))/lag(prc))%>%
+  ungroup()%>%
+  left_join(msenames %>% select(permno, comnam, namedt, nameendt),
+    by = join_by(
+      permno == permno,
+      date >= namedt,
+      date <= nameendt
+  ))%>%
+  select(permno, comnam, date, year, month, ret)
+
+returns
+```
+
+## 2.2. FJC Data
+
+Second, data on appellate proceedings in the US from 1971 to the present made available by the Federal Judicial Center (FJC) is used. It includes information on the parties to proceedings (appellants and appellees), any US government agencies involved, the type of case, the outcome of appeal, and key dates such as the appeal date and judgment date.
+
+Most data items in the FJC dataset are coded, such as the type of case (represented in the "nos" column) and the outcome of appeal (represented in the "outcome" column). For instance, antitrust cases are coded as 410, usual contractual claims are coded as 190, personal injury claims and product liability claims are coded as 365, labour disputes relating to human rights are coded as 442 in the "nos" column. And most importantly for present purposes, a successful appeal which resulted in a complete reversal of the the lower court's judgment is coded as 2 and an unsuccessful appeal which resulted in the affirmation of the lower court's judgment is coded as 1 in the "outcome" column.
+
+For completeness, all the codes may be found in the FJC's official codebook:
+
+<https://wrds-www.wharton.upenn.edu/documents/1317/Appeals_Codebook_1971-2007.pdf> and
+
+<https://wrds-www.wharton.upenn.edu/documents/1318/Appeals_Codebook_2008_Forward.pdf>.
+
+```{r}
+appeals <- wrds%>%
+  tbl(in_schema('fjc_litigation','appeals'))%>%
+  filter(!is.na(appellan))%>%
+  filter(!is.na(appellee))%>%
+  filter(!is.na(outcome))%>%
+  filter(!is.na(nos))%>%
+  filter(!is.na(offense))%>%
+  select(
+    circuit,
+    docket,
+    dktdate,
+    appellan,
+    appellee,
+    apptype,
+    agency,
+    nos,
+    offense,
+    disp,
+    outcome,
+    procterm,
+    method,
+    judgdate,
+    prosefle,
+    prosetrm
+  )%>%
+  collect
+
+appeals
+```
+
+```{r, include=FALSE, eval=FALSE}
+saveRDS(sp500, "C:/Users/angel/Downloads/sp500.rds")
+saveRDS(msenames, "C:/Users/angel/Downloads/msenames.rds")
+saveRDS(appeals, "C:/Users/angel/Downloads/appeals.rds")
+
+dbDisconnect(wrds)
+
+sp500<-readRDS("C:/Users/angel/Downloads/sp500.rds")
+msenames<-readRDS("C:/Users/angel/Downloads/msenames.rds")
+appeals<-readRDS("C:/Users/angel/Downloads/appeals.rds")
+```
+
+
+## 3. Appellate litigation in which S&P 500 companies are involved
+
+This section provides an brief overview of appellate court cases in which S&P 500 companies are commonly involved in.
+
+## 3.1. Appeals brought by S&P500 companies
+
+The most common type of cases in which S&P 500 companies decide to appeal are usual contractual actions (FJC code: 190), followed by antitrust claims (FJC code: 410) and statutory actions (FJC code: 890).
+
+```{r, warning=FALSE}
+appeals_by_sp500<-appeals%>%
+  inner_join(returns %>% select(comnam), by = join_by(appellan == comnam))%>%
+  distinct(docket, dktdate, judgdate, .keep_all = TRUE)%>%
+  select(circuit:judgdate)%>%
+  arrange(dktdate)
+
+appeals_by_sp500_pie<-appeals_by_sp500%>%
+  count(nos)%>%
+  filter(!nos==0)%>%
+  arrange(desc(n))%>%
+  mutate(nos = if_else(n >= 30, as.character(nos), "Other"))%>%
+  summarize(n = sum(n), .by = nos)
+
+appeals_by_sp500_pie$nos[appeals_by_sp500_pie$nos %in% "190"]<-"190 / usual contractual claims"
+appeals_by_sp500_pie$nos[appeals_by_sp500_pie$nos %in% "360"]<-"360 / other personal injury"
+appeals_by_sp500_pie$nos[appeals_by_sp500_pie$nos %in% "365"]<-"365 / personal injury and product liability"
+appeals_by_sp500_pie$nos[appeals_by_sp500_pie$nos %in% "410"]<-"410 / antitrust claims"
+appeals_by_sp500_pie$nos[appeals_by_sp500_pie$nos %in% "440"]<-"440 / other civil rights"
+appeals_by_sp500_pie$nos[appeals_by_sp500_pie$nos %in% "442"]<-"442 / civil rights jobs"
+appeals_by_sp500_pie$nos[appeals_by_sp500_pie$nos %in% "720"]<-"720 / labour relations act"
+appeals_by_sp500_pie$nos[appeals_by_sp500_pie$nos %in% "830"]<-"830 / patent claims"
+appeals_by_sp500_pie$nos[appeals_by_sp500_pie$nos %in% "850"]<-"850 / securities law"
+appeals_by_sp500_pie$nos[appeals_by_sp500_pie$nos %in% "890"]<-"890 / statutory actions"
+appeals_by_sp500_pie$nos[appeals_by_sp500_pie$nos %in% "-9"]<-"-9 / criminal cases"
+
+ggplot(appeals_by_sp500_pie, aes(x = "", y = n, fill = nos)) +
+  geom_col(width = 1, color = "white") +
+  coord_polar(theta = "y") +
+  labs(
+    title = "Type of Cases where Appeals are Brought by S&P500 companies",
+    fill = "NOS Code / Type of Case"
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5),
+    plot.title.position = "plot"
+  )
+```
+
+## 3.2. Appeals brought against S&P500 companies
+
+It is interesting to note, however, that the type of cases in which appeals are most commonly brought by other parties against S&P 500 companies are significantly different from those in which S&P 500 companies themselves most commonly appeal.
+
+As seen in the chart below, appeals are most commonly brought against companies in contexts of personal injury and product liability claims (FJC code: 365), followed by civil rights jobs claims (FJC code: 442) and usual contractual claims (FJC code: 190).
+
+```{r, warning=FALSE}
+appeals_against_sp500<-appeals%>%
+  inner_join(returns %>% select(comnam), by = join_by(appellee == comnam))%>%
+  distinct(docket, dktdate, judgdate, .keep_all = TRUE)%>%
+  select(circuit:judgdate)%>%
+  arrange(dktdate)
+
+appeals_against_sp500_pie<-appeals_against_sp500%>%
+  count(nos)%>%
+  filter(!nos==0)%>%
+  arrange(desc(n))%>%
+  mutate(nos = if_else(n >= 30, as.character(nos), "Other"))%>%
+  summarize(n = sum(n), .by = nos)
+
+appeals_against_sp500_pie$nos[appeals_against_sp500_pie$nos %in% "190"]<-"190 / usual contractual claims"
+appeals_against_sp500_pie$nos[appeals_against_sp500_pie$nos %in% "340"]<-"340 / marine personal injury"
+appeals_against_sp500_pie$nos[appeals_against_sp500_pie$nos %in% "360"]<-"360 / other personal injury"
+appeals_against_sp500_pie$nos[appeals_against_sp500_pie$nos %in% "365"]<-"365 / personal injury and product liability"
+appeals_against_sp500_pie$nos[appeals_against_sp500_pie$nos %in% "370"]<-"370 / fraud claims"
+appeals_against_sp500_pie$nos[appeals_against_sp500_pie$nos %in% "410"]<-"410 / antitrust claims"
+appeals_against_sp500_pie$nos[appeals_against_sp500_pie$nos %in% "440"]<-"440 / other civil rights"
+appeals_against_sp500_pie$nos[appeals_against_sp500_pie$nos %in% "442"]<-"442 / civil rights jobs"
+appeals_against_sp500_pie$nos[appeals_against_sp500_pie$nos %in% "720"]<-"720 / labour relations act"
+appeals_against_sp500_pie$nos[appeals_against_sp500_pie$nos %in% "790"]<-"790 / other labour cases"
+appeals_against_sp500_pie$nos[appeals_against_sp500_pie$nos %in% "791"]<-"791 / pension claims"
+appeals_against_sp500_pie$nos[appeals_against_sp500_pie$nos %in% "830"]<-"830 / patent claims"
+appeals_against_sp500_pie$nos[appeals_against_sp500_pie$nos %in% "840"]<-"840 / trademark claims"
+appeals_against_sp500_pie$nos[appeals_against_sp500_pie$nos %in% "850"]<-"850 / securities law"
+appeals_against_sp500_pie$nos[appeals_against_sp500_pie$nos %in% "890"]<-"890 / statutory actions"
+appeals_against_sp500_pie$nos[appeals_against_sp500_pie$nos %in% "-9"]<-"-9 / criminal cases"
+
+ggplot(appeals_against_sp500_pie, aes(x = "", y = n, fill = nos)) +
+  geom_col(width = 1, color = "white") +
+  coord_polar(theta = "y") +
+  labs(
+    title = "Type of Cases where Appeals are Brought against S&P500 companies",
+    fill = "NOS Code / Type of Case"
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5),
+    plot.title.position = "plot"
+  )
+```
+
+
+## 4. Do appellate court rulings affect stock prices?
+
+This section addresses the crux of this study and asks whether there is any relationship between appeal outcomes and stock returns of S&P 500 companies. Since there is a notable difference in the type of appeals most commonly brought by and against S&P 500 companies, we continue to make this distinction when answering the question in this section.
+
+## 4.1. Appeals brought by S&P500 companies
+
+A regression analysis is performed to identify whether there is any correlation between successful appeals brought by S&P 500 companies and the cumulative returns in the 6-month period after the judgment is handed down by the court. As the results of the regression analysis shows, however, there is no statistically significant relationship.
+
+If anything, the data suggests that cumulative stock returns are even 0.8% lower where there was a reversal (i.e. the appeal by the company was successful) compared to where there was no reversal (i.e. the appeal by the company was not successful). However, this conclusion is not reliable, since 0.8% is much smaller than the standard error of 1.8%. In any case, there are no significance stars in the regression analysis.
+
+```{r, results='asis', warning=FALSE}
+appeals_by_sp500_ret<-returns%>%
+  inner_join(appeals_by_sp500, by = join_by(comnam == appellan))%>%
+  filter(date >= judgdate, date <= judgdate %m+% months(6))%>%
+  distinct(comnam, date, docket, judgdate, .keep_all = TRUE)
+
+appeals_by_sp500_reg<-appeals_by_sp500_ret%>%
+  group_by(comnam, docket, circuit, judgdate, outcome)%>%
+  summarise(cum_ret = prod(1+ret)-1, mean_ret = mean(ret), .groups = "drop_last")%>%
+  mutate(reversal = if_else(outcome == 2, 1L, 0L))
+
+reg1 <- lm(cum_ret ~ reversal, data = appeals_by_sp500_reg)
+
+stargazer(reg1, header = FALSE, type = "latex", title = "Regressing Cumulative Returns on Successful Appeals Brought by S\\&P 500 Companies")
+```
+
+## 4.2. Appeals brought against S&P500 companies
+
+A regression analysis is performed to identify whether there is any correlation between successful appeals brought against S&P 500 companies and the cumulative returns in the 6-month period after the judgment is handed down by the court. As the results of the regression analysis shows, however, there is no statistically significant relationship.
+
+If anything, the data suggests that cumulative stock returns are even 2.2% higher where there was a reversal (i.e. the appeal against the company was successful) compared to where there was no reversal (i.e. the appeal against the company was not successful). However, this conclusion is not reliable since 2.2% is roughtly equal to the standard error of 2%. In any event, there are no significance stars in the regression analysis.
+
+```{r, results='asis', warning=FALSE}
+appeals_against_sp500_ret<-returns%>%
+  inner_join(appeals_against_sp500, by = join_by(comnam == appellee))%>%
+  filter(date >= judgdate, date <= judgdate %m+% months(6))
+
+appeals_against_sp500_reg<-appeals_against_sp500_ret%>%
+  group_by(comnam, docket, circuit, judgdate, outcome)%>%
+  summarise(cum_ret = prod(1+ret)-1, mean_ret = mean(ret), .groups = "drop_last")%>%
+  mutate(reversal = if_else(outcome == 2, 1L, 0L))
+
+reg2 <- lm(cum_ret ~ reversal, data = appeals_against_sp500_reg)
+
+stargazer(reg2, header = FALSE, type = "latex", title = "Regressing Cumulative Returns on Successful Appeals Brought Against S\\&P 500 Companies")
+```
+
+
+## 5. Correlation between circuit and reversal rate?
+
+As an aside, companies may also wish to know whether the reversal rate differ across different circuits when planning litigation strategies or as early on as when they are planning their future operations (e.g. negotiating jurisdiction clauses in contracts).
+
+To find out the answer to this question, we could compute the reversal rates per decade and compare the results of different circuits. As the plot below shows, however, there is no obvious pattern between the reversal rates across different circuits. Nearly all the reversal rates of different circuits over the years falls in the range of 5% to 20%.
+
+```{r}
+reversals_circuit_decade<-appeals%>%
+  mutate(decade = floor(year(judgdate)/10)* 10)%>%
+  filter(decade >= 1970)%>%
+  summarize(
+    "total no. of cases" = n(),
+    "no. of complete reversals" = sum(outcome == 2),
+    "% of complete reversals" = sum(outcome == 2)/n()*100,
+    .by = c(circuit, decade)
+  )
+
+reversals_circuit_decade_wide<-reversals_circuit_decade%>%
+  select(circuit, decade, `% of complete reversals`)%>%
+  pivot_wider(names_from = decade, values_from = `% of complete reversals`)%>%
+  arrange(circuit)%>%
+  select("circuit", "1970","1980","1990","2000","2010","2020")
+
+reversals_circuit_decade_wide%>%
+  kable(booktabs = TRUE,  digits = 2, position = "center",
+        caption = "Reversal Rates in Appellate Litigation by Circuit and Decade")
+```
+
+```{r}
+reversals_circuit_decade%>%
+  ggplot(aes(x = decade, y = `% of complete reversals`, color = factor(circuit), group = circuit)) +
+  geom_line(linewidth = 0.9, alpha = 0.85) +
+  geom_point(size = 1.5, alpha = 0.85) +
+  labs(
+    title = "Percentage of Complete Reversals by Circuit Over Time",
+    x = "Year",
+    y = "% of Complete Reversals",
+    color = "Circuit"
+  ) +
+  scale_y_continuous(
+    limits = c(0, 50),
+    breaks = seq(0, 50, by = 10),
+  ) +
+  theme_minimal()
+```
+
+
+## 6. Correlation between circuit and litigation duration?
+
+Companies may also wish to know how long it takes on average to appeal in different circuits as the duration of litigation determines the amount of legal costs and the longer an appeal is dragged out, the more severe the impact on their reputation.
+
+To find out the answer to this question, we can compute the average duration of appeals per decade and compare the results of different circuits. As the plot below shows, the average duration of circuit 9 seems to be the highest consistently across the decades.
+
+```{r}
+appeals_duration<-appeals%>%
+  filter(judgdate >= dktdate)%>%
+  mutate(duration = judgdate - dktdate)%>%
+  mutate(decade = floor(year(judgdate)/10)* 10)%>%
+  summarize("average duration" = sum(duration)/n(), .by = c(circuit, decade))
+
+appeals_duration_wide<-appeals_duration%>%
+  pivot_wider(names_from = decade, values_from = `average duration`)%>%
+  arrange(circuit)%>%
+  select("circuit", "1970","1980","1990","2000","2010","2020")
+
+appeals_duration_wide%>%
+    kable(booktabs = TRUE,  digits = 1, position = "center",
+          caption = "Average Duration of Appellate Cases by Circuit and Decade")
+```
+
+
+```{r}
+appeals_duration%>%
+  ggplot(aes(x = decade, y = `average duration`, color = factor(circuit), group = circuit)) +
+  geom_line(linewidth = 0.9, alpha = 0.85) +
+  geom_point(size = 1.5, alpha = 0.85) +
+  labs(
+    title = "Average Duration of Appellate Cases by Circuit Over Time",
+    x = "Year",
+    y = "Days",
+    color = "Circuit"
+  ) +
+  scale_y_continuous(
+    limits = c(0, 600),
+    breaks = seq(0, 600, by = 25),
+  ) +
+  theme_minimal()
+```
+
+
+## 7. Conclusion
+
+To conclude, the findings made in this study are that:
+
+1) There is a difference between the types of cases in which appeals are typically brought by S&P 500 companies and those in which appeals are typically brought against S&P companies. S&P 500 companies most commonly bring appeals in contractual disputes, whereas S&P 500 companies most commonly respond to appeals in personal injury and product liability disputes,
+
+2) There is no significant correlation between appeal outcomes and stock returns of S&P 500 companies. The fact that a company won an appeal it brought does not seem to have a positive correlation with its stock returns. The fact that another party successfully brought an appeal against a company does not seem to have a negative correlation with its stock returns either.
+
+3) There does not seem to be a pattern where certain circuit courts result in higher reversal rates. Reversal rates across the past decades appear to be fairly consistent across different circuit courts. Some circuit courts do however consistently exhibit longer average duration in appeal cases, such as circuit 9. Companies may wish to take this into account.
